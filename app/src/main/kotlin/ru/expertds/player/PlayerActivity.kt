@@ -18,11 +18,11 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
-import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
@@ -36,7 +36,7 @@ import android.widget.TextView
 import android.widget.Toast
 
 /**
- * Плеер ExpertDS: открывает страницу /player сервера на весь экран.
+ * Плеер Gecko Touch CMS: открывает страницу /player сервера на весь экран.
  * Настройки спрятаны: 5 быстрых нажатий в левом верхнем углу, затем PIN.
  */
 class PlayerActivity : Activity() {
@@ -142,10 +142,10 @@ class PlayerActivity : Activity() {
             return v
         }
 
-        val title = label("ExpertDS", 30f, Color.parseColor("#60D812"))
+        val title = label("Gecko Touch CMS", 30f, Color.parseColor("#60D812"))
         title.typeface = Typeface.DEFAULT_BOLD
         val hint = label(
-            "Введите адрес сервера ExpertDS, например http://192.168.1.10:3000, и придумайте PIN для настроек панели",
+            "Введите адрес сервера Gecko Touch CMS, например http://192.168.1.10:3000, и придумайте PIN для настроек панели",
             16f, Color.parseColor("#C5D2DD")
         )
         val url = EditText(this)
@@ -193,7 +193,6 @@ class PlayerActivity : Activity() {
         w.setBackgroundColor(Color.BLACK)
         val s = w.settings
         s.javaScriptEnabled = true
-        s.javaScriptCanOpenWindowsAutomatically = true
         s.domStorageEnabled = true
         s.mediaPlaybackRequiresUserGesture = false
         s.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
@@ -206,13 +205,14 @@ class PlayerActivity : Activity() {
         w.overScrollMode = View.OVER_SCROLL_NEVER
         w.isLongClickable = false
         w.setOnLongClickListener { true }
-        // Разрешаем cookies, включая third-party cookies для встроенных видеоплееров.
-        CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(w, true)
         w.webChromeClient = WebChromeClient()
         w.webViewClient = object : WebViewClient() {
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                 if (request?.isForMainFrame == true) showOffline()
+            }
+
+            override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
+                if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 0) >= 500) showOffline()
             }
 
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
@@ -240,7 +240,8 @@ class PlayerActivity : Activity() {
     }
 
     private fun loadPlayer() {
-        web?.loadUrl(prefs.serverUrl + "/player")
+        // CMS открывается напрямую; видеопотоки не проходят через локальный прокси
+        web?.loadUrl(prefs.serverUrl.trimEnd('/') + "/player")
     }
 
     private fun showOffline() {
@@ -275,7 +276,7 @@ class PlayerActivity : Activity() {
         holder.setPadding(dp(20), dp(8), dp(20), dp(8))
         holder.addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         AlertDialog.Builder(this)
-            .setTitle("Настройки ExpertDS")
+            .setTitle("Настройки Gecko Touch CMS")
             .setView(holder)
             .setPositiveButton("Войти") { _, _ ->
                 if (input.text.toString() == prefs.pin) showSettings() else toast("Неверный PIN")
@@ -321,9 +322,10 @@ class PlayerActivity : Activity() {
         box.addView(pin)
         box.addView(auto)
         box.addView(label("Версия приложения: " + versionName()))
+        box.addView(label("Состояние:\n" + "Прямое подключение к серверу"))
 
         AlertDialog.Builder(this)
-            .setTitle("Настройки ExpertDS")
+            .setTitle("Настройки Gecko Touch CMS")
             .setView(box)
             .setPositiveButton("Сохранить") { _, _ ->
                 val n = normalizeUrl(url.text.toString())
@@ -335,7 +337,12 @@ class PlayerActivity : Activity() {
                     val p = pin.text.toString().trim()
                     if (p.length in 4..8) prefs.pin = p
                     prefs.autostart = auto.isChecked
-                    if (changed) loadPlayer()
+                    if (changed) {
+                        // другой сервер: старый кеш и привязка не подходят
+                        WebStorage.getInstance().deleteAllData()
+                        web?.clearCache(true)
+                        loadPlayer()
+                    }
                 }
             }
             .setNeutralButton("Ещё…") { _, _ -> showMore() }
@@ -347,6 +354,7 @@ class PlayerActivity : Activity() {
         val items = arrayOf(
             "Перезагрузить страницу",
             "Сбросить привязку панели (новый код)",
+            "Очистить кеш страницы",
             "Закрыть приложение"
         )
         AlertDialog.Builder(this)
@@ -359,7 +367,10 @@ class PlayerActivity : Activity() {
                         web?.clearCache(true)
                         loadPlayer()
                     }
-                    2 -> finishAndRemoveTask()
+                    2 -> {
+                        loadPlayer()
+                    }
+                    3 -> finishAndRemoveTask()
                     else -> {}
                 }
             }

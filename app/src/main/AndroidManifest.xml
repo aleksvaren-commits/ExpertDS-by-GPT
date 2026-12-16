@@ -14,7 +14,7 @@
         android:allowBackup="false"
         android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
-        android:label="Geckotouch DS"
+        android:label="Gecko Touch CMS"
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="true">
 
@@ -28,7 +28,7 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Позволяет сделать ExpertDS главным экраном панели (режим киоска) -->
+            <!-- Позволяет сделать Gecko Touch CMS главным экраном панели (режим киоска) -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.HOME" />

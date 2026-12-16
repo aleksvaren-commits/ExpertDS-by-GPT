@@ -1,4 +1,4 @@
-name: Build APK
+name: Build Gecko Touch CMS Player
 
 on:
   push:
@@ -59,9 +59,9 @@ jobs:
           grep -nE '^e: |error:|FAILED|What went wrong' -A2 build.log | head -80 || true
 
       - name: Подготовить файл
-        run: cp app/build/outputs/apk/release/app-release.apk Geckotouch-DS-Player.apk
+        run: cp app/build/outputs/apk/release/app-release.apk Gecko-Touch-CMS-Player.apk
 
       - uses: actions/upload-artifact@v6
         with:
-          name: Geckotouch-DS-Android-APK
-          path: Geckotouch-DS-Player.apk
+          name: Gecko-Touch-CMS-Player-apk
+          path: Gecko-Touch-CMS-Player.apk

@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "ExpertDS-Player"
+rootProject.name = "Gecko-Touch-CMS-Player"
 include(":app")
