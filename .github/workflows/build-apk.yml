@@ -1,0 +1,67 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # Android SDK уже установлен на сервере GitHub, нужно только принять лицензии
+      - name: Android SDK (лицензии и компоненты)
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKM=$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager | head -1)
+          echo "ANDROID_HOME=$SDK"
+          echo "sdkmanager=$SDKM"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" --install "platforms;android-34" "build-tools;34.0.0" || true
+          ls "$SDK/platforms" "$SDK/build-tools"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Рабочий ключ из секретов (необязательно)
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          fi
+
+      - name: Сборка
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -o pipefail
+          gradle --no-daemon --console=plain assembleRelease 2>&1 | tee build.log
+
+      - name: Ошибки сборки (показывается, только если сборка упала)
+        if: failure()
+        run: |
+          echo "=============== ОШИБКИ КОМПИЛЯЦИИ ==============="
+          grep -nE '^e: |error:|FAILED|What went wrong' -A2 build.log | head -80 || true
+
+      - name: Подготовить файл
+        run: cp app/build/outputs/apk/release/app-release.apk Geckotouch-DS-Player.apk
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Geckotouch-DS-Android-APK
+          path: Geckotouch-DS-Player.apk
