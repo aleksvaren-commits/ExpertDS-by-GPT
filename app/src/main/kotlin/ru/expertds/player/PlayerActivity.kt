@@ -260,8 +260,9 @@ class PlayerActivity : Activity() {
     }
 
     /**
-     * CMS emits ordinary HTML5 <video> elements. Intercept only MKV playback and
-     * hand it to Media3; images, streams/iframes and browser-native videos remain untouched.
+     * CMS uses HTML5 <video> for uploaded video items. Route every such item
+     * through Media3 so MP4 and MKV do not depend on WebView codec/container support.
+     * Stream items are iframes and are deliberately left in WebView (e.g. RuTube).
      */
     private fun installNativeVideoBridge(view: WebView?) {
         val script = """
@@ -277,24 +278,24 @@ class PlayerActivity : Activity() {
               };
               var originalPlay = HTMLMediaElement.prototype.play;
               HTMLMediaElement.prototype.play = function() {
-                var u = this.currentSrc || this.src || '';
-                if (this.tagName === 'VIDEO' && /\.mkv(?:$|[?#])/i.test(u)) {
-                  window.__geckoNativeVideoElement = this;
-                  try { GeckoNativeVideo.start(u, !!this.loop); } catch(e) {
-                    window.__geckoNativeVideoEnded(false);
+                if (this.tagName === 'VIDEO') {
+                  var u = this.currentSrc || this.src || this.getAttribute('src') || '';
+                  if (u && /^https?:\/\//i.test(u)) {
+                    window.__geckoNativeVideoElement = this;
+                    try { GeckoNativeVideo.start(u, !!this.loop); }
+                    catch(e) { window.__geckoNativeVideoEnded(false); }
+                    return Promise.resolve();
                   }
-                  return Promise.resolve();
                 }
                 return originalPlay.apply(this, arguments);
               };
-              // If the CMS returned its first playlist item before this patch was injected.
+              // Catch the first playlist item if it was created before this patch ran.
               document.querySelectorAll('video').forEach(function(v) {
-                var u = v.currentSrc || v.src || '';
-                if (/\.mkv(?:$|[?#])/i.test(u)) {
+                var u = v.currentSrc || v.src || v.getAttribute('src') || '';
+                if (u && /^https?:\/\//i.test(u)) {
                   window.__geckoNativeVideoElement = v;
-                  try { GeckoNativeVideo.start(u, !!v.loop); } catch(e) {
-                    window.__geckoNativeVideoEnded(false);
-                  }
+                  try { GeckoNativeVideo.start(u, !!v.loop); }
+                  catch(e) { window.__geckoNativeVideoEnded(false); }
                 }
               });
             })();

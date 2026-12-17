@@ -1,8 +1,8 @@
-# Gecko Touch CMS — Android Player 0.5.2
+# Gecko Touch CMS — Android Player 0.5.3
 
 Android-клиент комплекса **Gecko Touch CMS**. Серверная часть остаётся на Cloud; этот репозиторий содержит Android Player.
 
-## Архитектура 0.5.2
+## Архитектура 0.5.3
 - Kotlin + Android WebView.
 - WebView открывает `SERVER_URL/player` напрямую.
 - Встроенный HTTP-прокси и перехват медиазапросов отсутствуют.
@@ -25,10 +25,13 @@ Android-клиент комплекса **Gecko Touch CMS**. Серверная 
 Package ID сохранён: `ru.expertds.player`.
 
 
-## Версия 0.5.2
+## Версия 0.5.3
 
 - Восстановлена поддержка сторонних cookies для встроенных видеоплееров (в том числе RuTube).
 - Добавлена нативная обработка ссылок `.mkv` через AndroidX Media3/ExoPlayer. Остальные HTML5-видео и iframe-потоки продолжают отображаться в WebView.
 - Добавлена передача cookies сервера в запросы Media3, если они присутствуют.
 
 Важно: воспроизведение MKV зависит от кодеков, установленных в прошивке панели. Media3 поддерживает контейнер Matroska, но не может гарантировать декодирование любого кодека на любом устройстве.
+
+
+Version 0.5.3: uploaded HTML5 video elements are routed to Media3 (MP4/MKV and other supported direct-file formats); stream/iframe items remain in WebView.
