@@ -20,6 +20,10 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.CookieManager
+import android.webkit.ConsoleMessage
+import android.webkit.JavascriptInterface
+import android.util.Log
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -34,6 +38,13 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.PlayerView
 
 /**
  * Плеер Gecko Touch CMS: открывает страницу /player сервера на весь экран.
@@ -44,6 +55,10 @@ class PlayerActivity : Activity() {
     private lateinit var prefs: Prefs
     private lateinit var root: FrameLayout
     private var web: WebView? = null
+    private var nativePlayer: ExoPlayer? = null
+    private var nativePlayerView: PlayerView? = null
+    private var nativeVideoUrl: String? = null
+    private var settingsCorner: View? = null
     private val ui = Handler(Looper.getMainLooper())
     private var offline = false
     private var taps = 0
@@ -104,6 +119,7 @@ class PlayerActivity : Activity() {
 
     override fun onDestroy() {
         ui.removeCallbacksAndMessages(null)
+        stopNativeVideo(notifyPage = false)
         web?.destroy()
         web = null
         super.onDestroy()
@@ -197,7 +213,10 @@ class PlayerActivity : Activity() {
         s.mediaPlaybackRequiresUserGesture = false
         s.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
         s.cacheMode = WebSettings.LOAD_DEFAULT
+        s.userAgentString = WebSettings.getDefaultUserAgent(this)
         s.setSupportZoom(false)
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(w, true)
         s.builtInZoomControls = false
         s.displayZoomControls = false
         w.isVerticalScrollBarEnabled = false
@@ -205,8 +224,24 @@ class PlayerActivity : Activity() {
         w.overScrollMode = View.OVER_SCROLL_NEVER
         w.isLongClickable = false
         w.setOnLongClickListener { true }
-        w.webChromeClient = WebChromeClient()
+        w.addJavascriptInterface(NativeVideoBridge(), "GeckoNativeVideo")
+        w.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(message: ConsoleMessage?): Boolean {
+                message?.let { Log.d("GeckoWeb", "${it.message()} (${it.sourceId()}:${it.lineNumber()})") }
+                return true
+            }
+        }
         w.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                installNativeVideoBridge(view)
+                CookieManager.getInstance().flush()
+            }
+
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val uri = request?.url ?: return false
+                return uri.scheme != "http" && uri.scheme != "https"
+            }
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                 if (request?.isForMainFrame == true) showOffline()
             }
@@ -224,17 +259,136 @@ class PlayerActivity : Activity() {
         return w
     }
 
+    /**
+     * CMS emits ordinary HTML5 <video> elements. Intercept only MKV playback and
+     * hand it to Media3; images, streams/iframes and browser-native videos remain untouched.
+     */
+    private fun installNativeVideoBridge(view: WebView?) {
+        val script = """
+            (function() {
+              if (window.__geckoNativeVideoPatch) return;
+              window.__geckoNativeVideoPatch = true;
+              window.__geckoNativeVideoElement = null;
+              window.__geckoNativeVideoEnded = function(ok) {
+                var v = window.__geckoNativeVideoElement;
+                window.__geckoNativeVideoElement = null;
+                if (!v) return;
+                try { v.dispatchEvent(new Event(ok ? 'ended' : 'error')); } catch(e) {}
+              };
+              var originalPlay = HTMLMediaElement.prototype.play;
+              HTMLMediaElement.prototype.play = function() {
+                var u = this.currentSrc || this.src || '';
+                if (this.tagName === 'VIDEO' && /\.mkv(?:$|[?#])/i.test(u)) {
+                  window.__geckoNativeVideoElement = this;
+                  try { GeckoNativeVideo.start(u, !!this.loop); } catch(e) {
+                    window.__geckoNativeVideoEnded(false);
+                  }
+                  return Promise.resolve();
+                }
+                return originalPlay.apply(this, arguments);
+              };
+              // If the CMS returned its first playlist item before this patch was injected.
+              document.querySelectorAll('video').forEach(function(v) {
+                var u = v.currentSrc || v.src || '';
+                if (/\.mkv(?:$|[?#])/i.test(u)) {
+                  window.__geckoNativeVideoElement = v;
+                  try { GeckoNativeVideo.start(u, !!v.loop); } catch(e) {
+                    window.__geckoNativeVideoEnded(false);
+                  }
+                }
+              });
+            })();
+        """.trimIndent()
+        view?.evaluateJavascript(script, null)
+    }
+
+    private inner class NativeVideoBridge {
+        @JavascriptInterface
+        fun start(url: String, loop: Boolean) {
+            runOnUiThread { startNativeVideo(url, loop) }
+        }
+    }
+
+    private fun startNativeVideo(url: String, loop: Boolean) {
+        if (url.isBlank()) return
+        if (nativeVideoUrl == url && nativePlayer != null) return
+        stopNativeVideo(notifyPage = false)
+        nativeVideoUrl = url
+        try {
+            val requestProperties = mutableMapOf<String, String>()
+            val cookie = CookieManager.getInstance().getCookie(url)
+            if (!cookie.isNullOrBlank()) requestProperties["Cookie"] = cookie
+            val httpFactory = DefaultHttpDataSource.Factory()
+                .setUserAgent(WebSettings.getDefaultUserAgent(this))
+                .setAllowCrossProtocolRedirects(true)
+                .setDefaultRequestProperties(requestProperties)
+            val dataSourceFactory = DefaultDataSource.Factory(this, httpFactory)
+            val player = ExoPlayer.Builder(this)
+                .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+                .build()
+            val playerView = PlayerView(this).apply {
+                useController = false
+                setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
+                setShutterBackgroundColor(Color.BLACK)
+                setBackgroundColor(Color.BLACK)
+            }
+            playerView.player = player
+            nativePlayer = player
+            nativePlayerView = playerView
+            root.addView(playerView, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            ))
+            playerView.bringToFront()
+            settingsCorner?.bringToFront()
+            player.repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            player.addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_ENDED && !loop) {
+                        stopNativeVideo(notifyPage = true, success = true)
+                    }
+                }
+                override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                    Log.e("GeckoMedia3", "Native video playback failed: $url", error)
+                    stopNativeVideo(notifyPage = true, success = false)
+                }
+            })
+            player.setMediaItem(MediaItem.fromUri(url))
+            player.prepare()
+            player.playWhenReady = true
+        } catch (e: Exception) {
+            Log.e("GeckoMedia3", "Cannot start native video: $url", e)
+            stopNativeVideo(notifyPage = true, success = false)
+        }
+    }
+
+    private fun stopNativeVideo(notifyPage: Boolean, success: Boolean = false) {
+        val urlWasPlaying = nativeVideoUrl
+        nativePlayerView?.let { root.removeView(it) }
+        nativePlayerView = null
+        nativePlayer?.release()
+        nativePlayer = null
+        nativeVideoUrl = null
+        if (notifyPage && urlWasPlaying != null) {
+            web?.evaluateJavascript(
+                "window.__geckoNativeVideoEnded && window.__geckoNativeVideoEnded(${success})", null
+            )
+        }
+    }
+
     private fun startPlayer() {
         ui.removeCallbacks(retry)
         offline = false
+        stopNativeVideo(notifyPage = false)
         web?.destroy()
         root.removeAllViews()
+        settingsCorner = null
         val w = createWebView()
         web = w
         root.addView(w, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         // Невидимый угол для входа в настройки
         val corner = View(this)
         corner.setOnClickListener { cornerTap() }
+        settingsCorner = corner
         root.addView(corner, FrameLayout.LayoutParams(dp(140), dp(140), Gravity.TOP or Gravity.START))
         loadPlayer()
     }
