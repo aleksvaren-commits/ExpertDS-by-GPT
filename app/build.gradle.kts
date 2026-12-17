@@ -11,8 +11,8 @@ android {
         applicationId = "ru.expertds.player"
         minSdk = 26
         targetSdk = 34
-        versionCode = 6
-        versionName = "0.5.1"
+        versionCode = 7
+        versionName = "0.5.2"
     }
 
     signingConfigs {
@@ -61,6 +61,6 @@ android {
 
 dependencies {
     // Native Matroska/MKV playback; HTML5/WebView does not guarantee MKV support.
-    implementation("androidx.media3:media3-exoplayer:1.5.1")
-    implementation("androidx.media3:media3-ui:1.5.1")
+    implementation("androidx.media3:media3-exoplayer:1.4.1")
+    implementation("androidx.media3:media3-ui:1.4.1")
 }
