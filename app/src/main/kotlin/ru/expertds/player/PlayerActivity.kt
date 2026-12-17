@@ -40,8 +40,6 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
-import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
@@ -319,11 +317,10 @@ class PlayerActivity : Activity() {
             val requestProperties = mutableMapOf<String, String>()
             val cookie = CookieManager.getInstance().getCookie(url)
             if (!cookie.isNullOrBlank()) requestProperties["Cookie"] = cookie
-            val httpFactory = DefaultHttpDataSource.Factory()
-                .setUserAgent(WebSettings.getDefaultUserAgent(this))
-                .setAllowCrossProtocolRedirects(true)
-                .setDefaultRequestProperties(requestProperties)
-            val dataSourceFactory = DefaultDataSource.Factory(this, httpFactory)
+            // CMS-hosted uploaded media uses the persistent disk cache. External iframe streams stay in WebView.
+            val dataSourceFactory = MediaCache.get(this).dataSourceFactory(
+                WebSettings.getDefaultUserAgent(this), requestProperties
+            )
             val player = ExoPlayer.Builder(this)
                 .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
                 .build()
@@ -477,7 +474,8 @@ class PlayerActivity : Activity() {
         box.addView(pin)
         box.addView(auto)
         box.addView(label("Версия приложения: " + versionName()))
-        box.addView(label("Состояние:\n" + "Прямое подключение к серверу"))
+        val cacheMb = MediaCache.get(this).cachedBytes() / (1024L * 1024L)
+        box.addView(label("Состояние:\nПрямое подключение к серверу\nКеш видео: ${cacheMb} МБ / 8192 МБ"))
 
         AlertDialog.Builder(this)
             .setTitle("Настройки Gecko Touch CMS")
@@ -510,6 +508,7 @@ class PlayerActivity : Activity() {
             "Перезагрузить страницу",
             "Сбросить привязку панели (новый код)",
             "Очистить кеш страницы",
+            "Очистить кеш видео",
             "Закрыть приложение"
         )
         AlertDialog.Builder(this)
@@ -525,7 +524,17 @@ class PlayerActivity : Activity() {
                     2 -> {
                         loadPlayer()
                     }
-                    3 -> finishAndRemoveTask()
+                    3 -> {
+                        try {
+                            val cache = MediaCache.get(this).cache
+                            cache.keys.toList().forEach { cache.removeResource(it) }
+                            toast("Кеш видео очищен")
+                        } catch (e: Exception) {
+                            Log.e("GeckoCache", "Cannot clear cache", e)
+                            toast("Не удалось очистить кеш")
+                        }
+                    }
+                    4 -> finishAndRemoveTask()
                     else -> {}
                 }
             }
