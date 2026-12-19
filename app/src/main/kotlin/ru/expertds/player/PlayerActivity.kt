@@ -31,6 +31,11 @@ import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -59,6 +64,16 @@ class PlayerActivity : Activity() {
     private var settingsCorner: View? = null
     private val ui = Handler(Looper.getMainLooper())
     private var offline = false
+    @Volatile private var cacheReportDeviceId: String? = null
+    @Volatile private var cacheReportToken: String? = null
+    @Volatile private var cacheReportFiles: List<Pair<String, Long>> = emptyList()
+    private val cacheReportInFlight = AtomicBoolean(false)
+    private val cacheReportRunnable = object : Runnable {
+        override fun run() {
+            sendCacheReport()
+            ui.postDelayed(this, 30_000L)
+        }
+    }
     private var taps = 0
     private var firstTap = 0L
     private val retry = Runnable {
@@ -117,6 +132,7 @@ class PlayerActivity : Activity() {
 
     override fun onDestroy() {
         ui.removeCallbacksAndMessages(null)
+        ui.removeCallbacks(cacheReportRunnable)
         stopNativeVideo(notifyPage = false)
         web?.destroy()
         web = null
@@ -303,9 +319,101 @@ class PlayerActivity : Activity() {
 
     private inner class NativeVideoBridge {
         @JavascriptInterface
+        fun reportConfig(filesJson: String, deviceId: String, token: String) {
+            val parsed = try {
+                val arr = JSONArray(filesJson)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        if (!item.optString("type").equals("video", ignoreCase = true)) continue
+                        val path = item.optString("url")
+                        val size = item.optLong("size", 0L)
+                        if (path.isNotBlank() && size > 0L) add(path to size)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w("GeckoCache", "Cannot parse CMS media manifest", e)
+                emptyList()
+            }
+            val nextId = deviceId.takeIf { it.isNotBlank() }
+            val nextToken = token.takeIf { it.isNotBlank() }
+            val changed = nextId != cacheReportDeviceId || nextToken != cacheReportToken || parsed != cacheReportFiles
+            cacheReportFiles = parsed
+            cacheReportDeviceId = nextId
+            cacheReportToken = nextToken
+            if (changed) {
+                ui.removeCallbacks(cacheReportRunnable)
+                ui.post(cacheReportRunnable)
+            }
+        }
+
+        @JavascriptInterface
         fun start(url: String, loop: Boolean) {
             runOnUiThread { startNativeVideo(url, loop) }
         }
+    }
+
+    /** Sends real native Media3 cache coverage for the current CMS video manifest. */
+    private fun sendCacheReport() {
+        val deviceId = cacheReportDeviceId ?: return
+        val token = cacheReportToken ?: return
+        if (!cacheReportInFlight.compareAndSet(false, true)) return
+        val files = cacheReportFiles.toList()
+        Thread {
+            var connection: HttpURLConnection? = null
+            try {
+                val cache = MediaCache.get(this).cache
+                var have = 0
+                var partialFiles = 0
+                var partialBytes = 0L
+                for ((path, size) in files) {
+                    val absoluteUrl = if (path.startsWith("http://") || path.startsWith("https://")) {
+                        path
+                    } else {
+                        prefs.serverUrl.trimEnd('/') + "/" + path.trimStart('/')
+                    }
+                    val key = Uri.parse(absoluteUrl).toString()
+                    val spans = cache.getCachedSpans(key)
+                    val bytes = spans.sumOf { it.length }.coerceAtMost(size)
+                    partialBytes += bytes
+                    if (bytes > 0L && bytes < size) partialFiles++
+                    if (cache.isCached(key, 0L, size)) have++
+                }
+                val cacheJson = JSONObject().apply {
+                    put("scope", "media3-video-stream-cache")
+                    put("have", have)
+                    put("total", files.size)
+                    put("partialFiles", partialFiles)
+                    put("partialBytes", partialBytes)
+                    put("bytes", cache.cacheSpace)
+                }
+                val payload = JSONObject().apply {
+                    put("app", versionName())
+                    put("cache", cacheJson)
+                }.toString().toByteArray(Charsets.UTF_8)
+                val endpoint = prefs.serverUrl.trimEnd('/') + "/api/player/" +
+                    java.net.URLEncoder.encode(deviceId, "UTF-8") + "?token=" +
+                    java.net.URLEncoder.encode(token, "UTF-8")
+                connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 10_000
+                    readTimeout = 10_000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    setRequestProperty("Cache-Control", "no-store")
+                    setFixedLengthStreamingMode(payload.size)
+                }
+                connection.outputStream.use { it.write(payload) }
+                val code = connection.responseCode
+                if (code !in 200..299) Log.w("GeckoCache", "CMS cache report rejected: HTTP $code")
+                else Log.d("GeckoCache", "Cache report sent: $have/${files.size}, ${partialBytes} bytes")
+            } catch (e: Exception) {
+                Log.w("GeckoCache", "Cannot send cache report", e)
+            } finally {
+                connection?.disconnect()
+                cacheReportInFlight.set(false)
+            }
+        }.start()
     }
 
     private fun startNativeVideo(url: String, loop: Boolean) {
