@@ -6,7 +6,7 @@ This repository currently builds the Android Player. The Windows CMS server sour
 
 `geckotouch-cms-cache-telemetry.patch` is a unified patch for the matching `server.js`, `player.html`, and `admin.html` from the 2026-12-20 CMS source archive.
 
-Apply from the Windows CMS source directory after making a backup:
+The easiest installation method is to use the companion ZIP from the ChatGPT conversation and replace those three source files in the CMS source directory after making a backup. For a Git-managed CMS source tree, copy the `.patch` file to that tree and run:
 
 ```bash
 git apply geckotouch-cms-cache-telemetry.patch
