@@ -365,8 +365,10 @@ class PlayerActivity : Activity() {
                 val cache = MediaCache.get(this).cache
                 var have = 0
                 var partialFiles = 0
-                var partialBytes = 0L
+                var cachedPlaylistBytes = 0L
+                var manifestBytes = 0L
                 for ((path, size) in files) {
+                    manifestBytes += size
                     val absoluteUrl = if (path.startsWith("http://") || path.startsWith("https://")) {
                         path
                     } else {
@@ -375,7 +377,7 @@ class PlayerActivity : Activity() {
                     val key = Uri.parse(absoluteUrl).toString()
                     val spans = cache.getCachedSpans(key)
                     val bytes = spans.sumOf { it.length }.coerceAtMost(size)
-                    partialBytes += bytes
+                    cachedPlaylistBytes += bytes
                     if (bytes > 0L && bytes < size) partialFiles++
                     if (cache.isCached(key, 0L, size)) have++
                 }
@@ -384,7 +386,8 @@ class PlayerActivity : Activity() {
                     put("have", have)
                     put("total", files.size)
                     put("partialFiles", partialFiles)
-                    put("partialBytes", partialBytes)
+                    put("cachedBytes", cachedPlaylistBytes)
+                    put("manifestBytes", manifestBytes)
                     put("bytes", cache.cacheSpace)
                 }
                 val payload = JSONObject().apply {
@@ -406,7 +409,7 @@ class PlayerActivity : Activity() {
                 connection.outputStream.use { it.write(payload) }
                 val code = connection.responseCode
                 if (code !in 200..299) Log.w("GeckoCache", "CMS cache report rejected: HTTP $code")
-                else Log.d("GeckoCache", "Cache report sent: $have/${files.size}, ${partialBytes} bytes")
+                else Log.d("GeckoCache", "Cache report sent: $have/${files.size}, ${cachedPlaylistBytes}/${manifestBytes} bytes")
             } catch (e: Exception) {
                 Log.w("GeckoCache", "Cannot send cache report", e)
             } finally {
