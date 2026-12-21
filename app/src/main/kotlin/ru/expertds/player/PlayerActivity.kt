@@ -15,6 +15,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.text.InputType
 import android.view.Gravity
+import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -429,7 +430,7 @@ class PlayerActivity : Activity() {
         }.start()
     }
 
-    /** Captures the complete visible root (WebView plus native Media3 video layer) and uploads JPEG to CMS. */
+    /** Captures the complete Android window, including the native Media3 SurfaceView, then uploads a JPEG. */
     private fun captureAndUploadScreenshot(commandId: String) {
         if (!screenshotInFlight.compareAndSet(false, true)) return
         val width = root.width
@@ -440,63 +441,76 @@ class PlayerActivity : Activity() {
             return
         }
         try {
-            val maxEdge = maxOf(width, height)
-            val scale = minOf(1f, 2560f / maxEdge.toFloat())
-            val outWidth = (width * scale).toInt().coerceAtLeast(1)
-            val outHeight = (height * scale).toInt().coerceAtLeast(1)
-            val bitmap = Bitmap.createBitmap(outWidth, outHeight, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bitmap)
-            canvas.drawColor(Color.BLACK)
-            canvas.scale(outWidth.toFloat() / width, outHeight.toFloat() / height)
-            root.draw(canvas)
-
-            Thread {
-                var connection: HttpURLConnection? = null
-                try {
-                    val stream = ByteArrayOutputStream()
-                    var quality = 78
-                    do {
-                        stream.reset()
-                        bitmap.compress(Bitmap.CompressFormat.JPEG, quality, stream)
-                        quality -= 8
-                    } while (stream.size() > 5_500_000 && quality >= 50)
-                    val image = stream.toByteArray()
-                    if (image.size > 6_000_000) throw IllegalStateException("Screenshot is larger than 6 MB")
-
-                    val deviceId = cacheReportDeviceId ?: throw IllegalStateException("Panel is not paired")
-                    val token = cacheReportToken ?: throw IllegalStateException("Panel token is unavailable")
-                    val endpoint = prefs.serverUrl.trimEnd('/') + "/api/player/" +
-                        java.net.URLEncoder.encode(deviceId, "UTF-8") + "/screenshot?token=" +
-                        java.net.URLEncoder.encode(token, "UTF-8") + "&command=" +
-                        java.net.URLEncoder.encode(commandId, "UTF-8")
-                    connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                        requestMethod = "POST"
-                        connectTimeout = 15_000
-                        readTimeout = 20_000
-                        doOutput = true
-                        setRequestProperty("Content-Type", "image/jpeg")
-                        setRequestProperty("Cache-Control", "no-store")
-                        setFixedLengthStreamingMode(image.size)
-                    }
-                    connection.outputStream.use { it.write(image) }
-                    val code = connection.responseCode
-                    if (code !in 200..299) {
-                        val details = connection.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
-                        throw IllegalStateException("CMS rejected screenshot: HTTP " + code + " " + details)
-                    }
-                    Log.i("GeckoScreenshot", "Screenshot uploaded: " + outWidth + "x" + outHeight + ", " + image.size + " bytes")
-                } catch (e: Exception) {
-                    Log.e("GeckoScreenshot", "Cannot upload screenshot", e)
-                } finally {
-                    connection?.disconnect()
-                    bitmap.recycle()
+            val source = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            PixelCopy.request(window, source, { result ->
+                if (result != PixelCopy.SUCCESS) {
+                    source.recycle()
                     screenshotInFlight.set(false)
+                    Log.w("GeckoScreenshot", "PixelCopy failed: $result")
+                } else {
+                    uploadScreenshotBitmap(source, commandId)
                 }
-            }.start()
+            }, ui)
         } catch (e: Exception) {
             Log.e("GeckoScreenshot", "Cannot capture display", e)
             screenshotInFlight.set(false)
         }
+    }
+
+    private fun uploadScreenshotBitmap(source: Bitmap, commandId: String) {
+        Thread {
+            var connection: HttpURLConnection? = null
+            var scaled: Bitmap? = null
+            try {
+                val maxEdge = maxOf(source.width, source.height)
+                val scale = minOf(1f, 2560f / maxEdge.toFloat())
+                val outWidth = (source.width * scale).toInt().coerceAtLeast(1)
+                val outHeight = (source.height * scale).toInt().coerceAtLeast(1)
+                val imageBitmap = if (scale < 1f) {
+                    Bitmap.createScaledBitmap(source, outWidth, outHeight, true).also { scaled = it }
+                } else source
+
+                val stream = ByteArrayOutputStream()
+                var quality = 78
+                do {
+                    stream.reset()
+                    imageBitmap.compress(Bitmap.CompressFormat.JPEG, quality, stream)
+                    quality -= 8
+                } while (stream.size() > 5_500_000 && quality >= 50)
+                val image = stream.toByteArray()
+                if (image.size > 6_000_000) throw IllegalStateException("Screenshot is larger than 6 MB")
+
+                val deviceId = cacheReportDeviceId ?: throw IllegalStateException("Panel is not paired")
+                val token = cacheReportToken ?: throw IllegalStateException("Panel token is unavailable")
+                val endpoint = prefs.serverUrl.trimEnd('/') + "/api/player/" +
+                    java.net.URLEncoder.encode(deviceId, "UTF-8") + "/screenshot?token=" +
+                    java.net.URLEncoder.encode(token, "UTF-8") + "&command=" +
+                    java.net.URLEncoder.encode(commandId, "UTF-8")
+                connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 15_000
+                    readTimeout = 20_000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "image/jpeg")
+                    setRequestProperty("Cache-Control", "no-store")
+                    setFixedLengthStreamingMode(image.size)
+                }
+                connection.outputStream.use { it.write(image) }
+                val code = connection.responseCode
+                if (code !in 200..299) {
+                    val details = connection.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+                    throw IllegalStateException("CMS rejected screenshot: HTTP " + code + " " + details)
+                }
+                Log.i("GeckoScreenshot", "Screenshot uploaded: " + outWidth + "x" + outHeight + ", " + image.size + " bytes")
+            } catch (e: Exception) {
+                Log.e("GeckoScreenshot", "Cannot upload screenshot", e)
+            } finally {
+                connection?.disconnect()
+                scaled?.recycle()
+                source.recycle()
+                screenshotInFlight.set(false)
+            }
+        }.start()
     }
 
     private fun startNativeVideo(url: String, loop: Boolean) {
