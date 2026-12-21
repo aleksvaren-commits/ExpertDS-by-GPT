@@ -1,0 +1,88 @@
+--- a/server.js
++++ b/server.js
+@@ -184,7 +184,16 @@
+  if(pp[0]==='api'&&pp[1]==='player'&&pp[2]){const d=db.devices.find(x=>x.id===pp[2]);
+   if(!d||d.token!==u.searchParams.get('token'))return send(res,401,{error:'Неверный токен'});
+   d.lastSeen=Date.now();{const v=u.searchParams.get('v');if(v&&v!==d.seenVersion){d.seenVersion=v;d.seenAt=Date.now()}}
+-  if(m==='POST'){{const b=await body(req),c=b.cache||{};d.info={app:String(b.app||'').slice(0,20),cache:{have:+c.have||0,total:+c.total||0,bytes:+c.bytes||0}};d.infoAt=Date.now()}return send(res,200,{ok:1})}
++  if(m==='POST'){{
++   const b=await body(req),c=b.cache||{},num=(v,max=Number.MAX_SAFE_INTEGER)=>Number.isFinite(Number(v))?Math.max(0,Math.min(max,Math.floor(Number(v)))):0;
++   const total=num(c.total,100000),have=Math.min(total,num(c.have,100000));
++   const partialFiles=Math.min(total-have,num(c.partialFiles,100000));
++   const manifestBytes=num(c.manifestBytes),cachedBytes=num(c.cachedBytes!==undefined?c.cachedBytes:c.partialBytes);
++   d.info={app:String(b.app||'').slice(0,20),cache:{
++    scope:c.scope==='media3-video-stream-cache'?'media3-video-stream-cache':'legacy',
++    have,total,partialFiles,cachedBytes,manifestBytes,bytes:num(c.bytes)
++   }};d.infoAt=Date.now()
++  }return send(res,200,{ok:1})}
+   return send(res,200,d.claimed?{claimed:true,config:config(d)}:{claimed:false,code:d.code})}
+ 
+  // --- вход и права ---
+--- a/player.html
++++ b/player.html
+@@ -165,17 +165,25 @@
+ // ---- Связь с сервером ----
+ function apply(c){if(c.version===ver)return;ver=c.version;cfg=c;render()}
+ async function pair(){const r=await(await fetch('/api/pair',{method:'POST'})).json();id=r.id;tk=r.token;ls.set('xds_id',id);ls.set('xds_token',tk)}
++function reportCacheManifest(c){
++ try{
++  const bridge=window.GeckoNativeVideo;
++  if(!bridge||typeof bridge.reportConfig!=='function')return;
++  const files=c&&Array.isArray(c.files)?c.files:[];
++  bridge.reportConfig(JSON.stringify(files),id||'',tk||'');
++ }catch(e){console.warn('Geckotouch: Android cache bridge unavailable',e)}
++}
+ async function poll(){
+  let wait=10000;
+  try{
+   if(!id)await pair();
+   const r=await fetch(`/api/player/${id}?token=${tk}&v=${ver||''}`,{cache:'no-store'});
+-  if(r.status===401){id=tk=null;ls.set('xds_id');ls.set('xds_token');ls.set('xds_cfg');cfg=null;ver=null;stopSlots();$('#screen').innerHTML='';wait=500}
++  if(r.status===401){id=tk=null;ls.set('xds_id');ls.set('xds_token');ls.set('xds_cfg');reportCacheManifest(null);cfg=null;ver=null;stopSlots();$('#screen').innerHTML='';wait=500}
+   else{const j=await r.json();
+-   if(!j.claimed){cfg=null;ver=null;stopSlots();$('#screen').innerHTML='';$('#pair').style.display='flex';$('#code').textContent=j.code;$('#addr').textContent=location.host;wait=3000}
+-   else{$('#pair').style.display='none';ls.set('xds_cfg',JSON.stringify(j.config));const was=ver;apply(j.config);if(ver!==was)wait=1500}}
++   if(!j.claimed){reportCacheManifest(null);cfg=null;ver=null;stopSlots();$('#screen').innerHTML='';$('#pair').style.display='flex';$('#code').textContent=j.code;$('#addr').textContent=location.host;wait=3000}
++   else{reportCacheManifest(j.config);$('#pair').style.display='none';ls.set('xds_cfg',JSON.stringify(j.config));const was=ver;apply(j.config);if(ver!==was)wait=1500}}
+  }catch{
+-  if(!cfg){const c=ls.get('xds_cfg');if(c){try{$('#pair').style.display='none';apply(JSON.parse(c))}catch{}}}
++  if(!cfg){const c=ls.get('xds_cfg');if(c){try{const cached=JSON.parse(c);$('#pair').style.display='none';reportCacheManifest(cached);apply(cached)}catch{}}}
+   wait=5000}
+  setTimeout(poll,wait)}
+ addEventListener('resize',fit);
+--- a/admin.html
++++ b/admin.html
+@@ -286,17 +286,26 @@
+  <div class="prevbox" data-pb="${key}" style="background:${bgCss(d)};color:${tc};text-align:${al.title||'left'};font-family:${FC[d.font]||'inherit'}"><span>Предпросмотр: пример текста</span>${hasT?`<div class="prevtick" style="background:${barBg(T)};color:${T.color||tc};font-family:${FC[T.font]||'inherit'}">Бегущая строка</div>`:''}</div>`}
+ function cacheLine(e){
+  const i=e.info;if(!i)return '';
+- const c=i.cache,ver=i.app?' · приложение '+esc(i.app):'',age=e.infoAt?Date.now()-e.infoAt:Infinity,stale=age>180000,when=e.infoAt?' · данные от '+hm(e.infoAt):'';
+- if(!c||!c.total)return `<p class="hint cache">Кеш на панели: в плейлисте нет файлов${ver}</p>`;
+- const ok=c.have>=c.total,sz=c.bytes?' · '+(c.bytes/1073741824).toFixed(1)+' ГБ':'';
+- return `<p class="hint cache ${stale?'old':ok?'ok':'wait'}">Кеш на панели: ${c.have} из ${c.total} файлов${sz}${ok?' · может работать без сервера':' · загружается…'}${ver}${stale?when+' (панель давно не отвечала)':''}</p>`}
+-// сколько панелей сейчас готовы пережить отключение сервера
++ const c=i.cache||{},ver=i.app?' · приложение '+esc(i.app):'',age=e.infoAt?Date.now()-e.infoAt:Infinity,stale=age>180000,when=e.infoAt?' · данные от '+hm(e.infoAt):'';
++ const total=Math.max(0,Number(c.total)||0),have=Math.min(total,Math.max(0,Number(c.have)||0));
++ if(!total)return `<p class="hint cache ${stale?'old':''}">Видеокеш Media3: в текущем плейлисте нет подходящих видеофайлов${ver}${stale?when+' (данные устарели)':''}</p>`;
++ const partial=Math.max(0,Number(c.partialFiles)||0),bytes=Math.max(0,Number(c.bytes)||0);
++ const cachedBytes=Math.max(0,Number(c.cachedBytes!==undefined?c.cachedBytes:c.partialBytes)||0),manifestBytes=Math.max(0,Number(c.manifestBytes)||0);
++ const full=have>=total&&partial===0,sz=bytes?' · общий кеш '+(bytes/1073741824).toFixed(1)+' ГБ':'';
++ const coverage=manifestBytes?' · покрытие видео '+(cachedBytes/1073741824).toFixed(2)+' / '+(manifestBytes/1073741824).toFixed(2)+' ГБ':(cachedBytes?' · закешировано '+(cachedBytes/1073741824).toFixed(2)+' ГБ':'');
++ const scope=c.scope==='media3-video-stream-cache'?'Потоковый видеокеш':'Видеокеш (совместимый отчёт)';
++ return `<p class="hint cache ${stale?'old':full?'ok':'wait'}">${scope}: ${have} из ${total} полностью${partial?' · '+partial+' частично':''}${coverage}${sz}${ver}${stale?when+' (данные устарели)':''}</p><p class="hint">Учитываются только видео CMS через Media3. Это не подтверждает автономную работу без сервера: изображения и внешние iframe-потоки не входят в этот отчёт.</p>`}
++// Сводка отражает только покрытие видео в Media3-кеше, а не полную готовность панели к работе офлайн.
+ function offlineSummary(){
+  const n=S.devices.length;if(!n)return '';
+- const fresh=e=>e.infoAt&&Date.now()-e.infoAt<600000,ok=S.devices.filter(e=>e.info&&e.info.cache&&e.info.cache.total>0&&e.info.cache.have>=e.info.cache.total&&fresh(e)).length;
+- const pend=S.devices.filter(e=>e.info&&e.info.cache&&e.info.cache.total>0&&e.info.cache.have<e.info.cache.total&&fresh(e)).length,none=n-ok-pend;
+- return `<div class="card sumcard"><span class="dot ${ok===n?'ok':pend?'wait':'off'}"></span><b>Готовы работать без сервера: ${ok} из ${n} панелей</b>
+- <span class="hint">${pend?` · докачивают файлы: ${pend}`:''}${none?` · без данных о кеше: ${none} (нет плейлиста, старая версия приложения или нет связи)`:''}</span></div>`}
++ const fresh=e=>e.infoAt&&Date.now()-e.infoAt<600000;
++ const hasReport=e=>e.info&&e.info.cache&&e.info.cache.scope==='media3-video-stream-cache'&&Number(e.info.cache.total)>0;
++ const ok=S.devices.filter(e=>hasReport(e)&&fresh(e)&&Number(e.info.cache.have)>=Number(e.info.cache.total)&&Number(e.info.cache.partialFiles||0)===0).length;
++ const pend=S.devices.filter(e=>hasReport(e)&&fresh(e)&&!(Number(e.info.cache.have)>=Number(e.info.cache.total)&&Number(e.info.cache.partialFiles||0)===0)).length;
++ const none=n-ok-pend;
++ return `<div class="card sumcard"><span class="dot ${ok===n?'ok':pend?'wait':'off'}"></span><b>Видео полностью закешировано: ${ok} из ${n} панелей</b>
++ <span class="hint">${pend?` · ещё загружается или частично сохранено: ${pend}`:''}${none?` · нет свежего отчёта: ${none}`:''}</span><p class="hint">Показатель касается только видеофайлов CMS, проходящих через Media3. Фото, внешние трансляции и автономность всей панели не проверяются.</p></div>`}
++
+ function vDev(){
