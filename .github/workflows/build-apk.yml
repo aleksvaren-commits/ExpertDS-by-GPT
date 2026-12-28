@@ -2,7 +2,7 @@ name: Build Gecko Touch CMS Player
 
 on:
   push:
-    branches: [main, master, "fix/**"]
+    branches: [main, master, "fix/**", "android/**"]
   workflow_dispatch:
 
 permissions:
