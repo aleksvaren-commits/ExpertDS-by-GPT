@@ -6,6 +6,10 @@ import android.app.AlertDialog
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
+import android.net.ConnectivityManager
+import android.net.Network
+import android.webkit.WebViewRenderProcess
+import android.webkit.WebViewRenderProcessClient
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -64,6 +68,18 @@ class PlayerActivity : Activity() {
     private var settingsCorner: View? = null
     private val ui = Handler(Looper.getMainLooper())
     private var offline = false
+    private var retryAttempt = 0
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val rendererRecovery = Runnable {
+        val current = web ?: return@Runnable
+        if (Build.VERSION.SDK_INT >= 29) {
+            val process = current.webViewRenderProcess
+            if (process != null && !process.isResponsive) {
+                Log.e("GeckoWeb", "WebView renderer stayed unresponsive; recreating WebView")
+                startPlayer()
+            }
+        }
+    }
     @Volatile private var viewportDiagnostics = "Ожидание данных WebView…"
     @Volatile private var cacheReportDeviceId: String? = null
     @Volatile private var cacheReportToken: String? = null
@@ -95,6 +111,7 @@ class PlayerActivity : Activity() {
         root.setBackgroundColor(Color.BLACK)
         setContentView(root)
         hideSystemUi()
+        registerNetworkCallback()
         if (prefs.serverUrl.isEmpty()) showSetup() else startPlayer()
     }
 
@@ -134,6 +151,8 @@ class PlayerActivity : Activity() {
     override fun onDestroy() {
         ui.removeCallbacksAndMessages(null)
         ui.removeCallbacks(cacheReportRunnable)
+        ui.removeCallbacks(rendererRecovery)
+        unregisterNetworkCallback()
         stopNativeVideo(notifyPage = false)
         web?.destroy()
         web = null
@@ -240,6 +259,19 @@ class PlayerActivity : Activity() {
         w.isLongClickable = false
         w.setOnLongClickListener { true }
         w.addJavascriptInterface(NativeVideoBridge(), "GeckoNativeVideo")
+        if (Build.VERSION.SDK_INT >= 29) {
+            w.setWebViewRenderProcessClient(object : WebViewRenderProcessClient() {
+                override fun onRenderProcessUnresponsive(view: WebView, renderer: WebViewRenderProcess) {
+                    Log.w("GeckoWeb", "WebView renderer is unresponsive")
+                    ui.removeCallbacks(rendererRecovery)
+                    ui.postDelayed(rendererRecovery, 10_000L)
+                }
+                override fun onRenderProcessResponsive(view: WebView, renderer: WebViewRenderProcess) {
+                    ui.removeCallbacks(rendererRecovery)
+                    Log.i("GeckoWeb", "WebView renderer responsive again")
+                }
+            })
+        }
         w.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(message: ConsoleMessage?): Boolean {
                 message?.let { Log.d("GeckoWeb", "${it.message()} (${it.sourceId()}:${it.lineNumber()})") }
@@ -249,6 +281,9 @@ class PlayerActivity : Activity() {
         w.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                retryAttempt = 0
+                offline = false
+                ui.removeCallbacks(retry)
                 installNativeVideoBridge(view)
                 captureViewportDiagnostics(view)
                 CookieManager.getInstance().flush()
@@ -267,7 +302,7 @@ class PlayerActivity : Activity() {
             }
 
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-                // Страница упала: пересоздаём WebView
+                Log.e("GeckoWeb", "WebView renderer process gone")
                 ui.post { startPlayer() }
                 return true
             }
@@ -525,6 +560,8 @@ class PlayerActivity : Activity() {
 
     private fun startPlayer() {
         ui.removeCallbacks(retry)
+        ui.removeCallbacks(rendererRecovery)
+        retryAttempt = 0
         offline = false
         stopNativeVideo(notifyPage = false)
         web?.destroy()
@@ -550,7 +587,53 @@ class PlayerActivity : Activity() {
         if (offline) return
         offline = true
         web?.loadUrl("file:///android_asset/offline.html")
-        ui.postDelayed(retry, 5000)
+        scheduleReconnect()
+    }
+
+    private fun scheduleReconnect() {
+        ui.removeCallbacks(retry)
+        val delay = (5_000L * (1L shl retryAttempt.coerceAtMost(5))).coerceAtMost(120_000L)
+        retryAttempt = (retryAttempt + 1).coerceAtMost(6)
+        Log.i("GeckoNetwork", "Scheduling CMS reconnect in " + delay + "ms (attempt " + retryAttempt + ")")
+        ui.postDelayed(retry, delay)
+    }
+
+    private fun registerNetworkCallback() {
+        if (Build.VERSION.SDK_INT < 24 || networkCallback != null) return
+        val manager = getSystemService(ConnectivityManager::class.java) ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                Log.i("GeckoNetwork", "Network available; retrying CMS")
+                ui.post {
+                    retryAttempt = 0
+                    if (prefs.serverUrl.isNotEmpty()) {
+                        offline = false
+                        ui.removeCallbacks(retry)
+                        loadPlayer()
+                    }
+                }
+            }
+            override fun onLost(network: Network) {
+                Log.w("GeckoNetwork", "Network lost")
+                ui.post { showOffline() }
+            }
+        }
+        try {
+            manager.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        } catch (e: Exception) {
+            Log.w("GeckoNetwork", "Cannot register network callback", e)
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val callback = networkCallback ?: return
+        try {
+            getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback)
+        } catch (e: Exception) {
+            Log.w("GeckoNetwork", "Cannot unregister network callback", e)
+        }
+        networkCallback = null
     }
 
     // ---------- Скрытые настройки ----------
