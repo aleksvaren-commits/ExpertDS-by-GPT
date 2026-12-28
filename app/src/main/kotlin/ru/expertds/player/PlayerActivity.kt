@@ -72,13 +72,8 @@ class PlayerActivity : Activity() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val rendererRecovery = Runnable {
         val current = web ?: return@Runnable
-        if (Build.VERSION.SDK_INT >= 29) {
-            val process = current.webViewRenderProcess
-            if (process != null && !process.isResponsive) {
-                Log.e("GeckoWeb", "WebView renderer stayed unresponsive; recreating WebView")
-                startPlayer()
-            }
-        }
+        Log.e("GeckoWeb", "WebView renderer stayed unresponsive; recreating WebView")
+        startPlayer()
     }
     @Volatile private var viewportDiagnostics = "Ожидание данных WebView…"
     @Volatile private var cacheReportDeviceId: String? = null
@@ -261,12 +256,12 @@ class PlayerActivity : Activity() {
         w.addJavascriptInterface(NativeVideoBridge(), "GeckoNativeVideo")
         if (Build.VERSION.SDK_INT >= 29) {
             w.setWebViewRenderProcessClient(object : WebViewRenderProcessClient() {
-                override fun onRenderProcessUnresponsive(view: WebView, renderer: WebViewRenderProcess) {
+                override fun onRenderProcessUnresponsive(view: WebView, renderer: WebViewRenderProcess?) {
                     Log.w("GeckoWeb", "WebView renderer is unresponsive")
                     ui.removeCallbacks(rendererRecovery)
                     ui.postDelayed(rendererRecovery, 10_000L)
                 }
-                override fun onRenderProcessResponsive(view: WebView, renderer: WebViewRenderProcess) {
+                override fun onRenderProcessResponsive(view: WebView, renderer: WebViewRenderProcess?) {
                     ui.removeCallbacks(rendererRecovery)
                     Log.i("GeckoWeb", "WebView renderer responsive again")
                 }
