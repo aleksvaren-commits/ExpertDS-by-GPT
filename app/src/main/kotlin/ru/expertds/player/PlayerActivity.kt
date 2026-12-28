@@ -64,6 +64,7 @@ class PlayerActivity : Activity() {
     private var settingsCorner: View? = null
     private val ui = Handler(Looper.getMainLooper())
     private var offline = false
+    @Volatile private var viewportDiagnostics = "Ожидание данных WebView…"
     @Volatile private var cacheReportDeviceId: String? = null
     @Volatile private var cacheReportToken: String? = null
     @Volatile private var cacheReportFiles: List<Pair<String, Long>> = emptyList()
@@ -249,6 +250,7 @@ class PlayerActivity : Activity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 installNativeVideoBridge(view)
+                captureViewportDiagnostics(view)
                 CookieManager.getInstance().flush()
             }
 
@@ -271,6 +273,46 @@ class PlayerActivity : Activity() {
             }
         }
         return w
+    }
+
+    /** Collect native view bounds and the browser CSS viewport without changing layout. */
+    private fun captureViewportDiagnostics(view: WebView?) {
+        val w = view ?: return
+        w.post {
+            val metrics = resources.displayMetrics
+            val rootText = "${root.width}×${root.height}"
+            val webText = "${w.width}×${w.height}"
+            val screenText = "${metrics.widthPixels}×${metrics.heightPixels}"
+            val density = String.format(java.util.Locale.US, "%.2f", metrics.density)
+            viewportDiagnostics = "Экран Android: $screenText px; плотность: $density; root: $rootText px; WebView: $webText px; CSS viewport: ожидание"
+            Log.i("GeckoViewport", viewportDiagnostics)
+            val js = """
+                (function() {
+                  var v = window.visualViewport;
+                  return JSON.stringify({
+                    innerWidth: window.innerWidth, innerHeight: window.innerHeight,
+                    screenWidth: screen.width, screenHeight: screen.height,
+                    dpr: window.devicePixelRatio,
+                    visualWidth: v ? v.width : null,
+                    visualHeight: v ? v.height : null,
+                    visualScale: v ? v.scale : null,
+                    documentWidth: document.documentElement ? document.documentElement.clientWidth : null,
+                    documentHeight: document.documentElement ? document.documentElement.clientHeight : null
+                  });
+                })();
+            """.trimIndent()
+            w.evaluateJavascript(js) { value ->
+                val css = try {
+                    JSONObject(value ?: "{}").let { obj ->
+                        "inner ${obj.optInt("innerWidth")}×${obj.optInt("innerHeight")}; visual ${obj.opt("visualWidth")}×${obj.opt("visualHeight")}; screen ${obj.optInt("screenWidth")}×${obj.optInt("screenHeight")}; DPR ${obj.opt("dpr")}; doc ${obj.optInt("documentWidth")}×${obj.optInt("documentHeight")}"
+                    }
+                } catch (_: Exception) {
+                    "не удалось прочитать"
+                }
+                viewportDiagnostics = "Экран Android: $screenText px; root: $rootText px; WebView: $webText px; CSS: $css"
+                Log.i("GeckoViewport", viewportDiagnostics)
+            }
+        }
     }
 
     /**
@@ -582,6 +624,7 @@ class PlayerActivity : Activity() {
         box.addView(pin)
         box.addView(auto)
         box.addView(label("Версия приложения: " + versionName()))
+        box.addView(label("Диагностика экрана:\n" + viewportDiagnostics))
         val cacheMb = MediaCache.get(this).cachedBytes() / (1024L * 1024L)
         box.addView(label("Состояние:\nПрямое подключение к серверу\nКеш видео: ${cacheMb} МБ / 8192 МБ"))
 
