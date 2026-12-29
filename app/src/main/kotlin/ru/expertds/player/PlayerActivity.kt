@@ -362,6 +362,17 @@ class PlayerActivity : Activity() {
                 if (!v) return;
                 try { v.dispatchEvent(new Event(ok ? 'ended' : 'error')); } catch(e) {}
               };
+              window.__geckoNativeVideoUpdateBounds = function() {
+                var v = window.__geckoNativeVideoElement;
+                if (!v || !v.isConnected) return;
+                var r = v.getBoundingClientRect();
+                try { GeckoNativeVideo.setBounds(r.left, r.top, r.width, r.height); } catch(e) {}
+              };
+              window.addEventListener('resize', window.__geckoNativeVideoUpdateBounds, {passive:true});
+              window.addEventListener('scroll', window.__geckoNativeVideoUpdateBounds, true);
+              if (!window.__geckoNativeVideoBoundsTimer) {
+                window.__geckoNativeVideoBoundsTimer = setInterval(window.__geckoNativeVideoUpdateBounds, 200);
+              }
               var originalPlay = HTMLMediaElement.prototype.play;
               HTMLMediaElement.prototype.play = function() {
                 if (this.tagName === 'VIDEO') {
@@ -422,6 +433,11 @@ class PlayerActivity : Activity() {
         @JavascriptInterface
         fun start(url: String, loop: Boolean) {
             runOnUiThread { startNativeVideo(url, loop) }
+        }
+
+        @JavascriptInterface
+        fun setBounds(left: Float, top: Float, width: Float, height: Float) {
+            runOnUiThread { updateNativeVideoBounds(left, top, width, height) }
         }
     }
 
@@ -514,8 +530,9 @@ class PlayerActivity : Activity() {
             nativePlayer = player
             nativePlayerView = playerView
             root.addView(playerView, FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+                1, 1, Gravity.TOP or Gravity.START
             ))
+            updateNativeVideoBounds(0f, 0f, 1f, 1f)
             playerView.bringToFront()
             settingsCorner?.bringToFront()
             player.repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
@@ -537,6 +554,29 @@ class PlayerActivity : Activity() {
             Log.e("GeckoMedia3", "Cannot start native video: $url", e)
             stopNativeVideo(notifyPage = true, success = false)
         }
+    }
+
+    /** Position the native decoder over the HTML video element, not over the whole WebView. */
+    private fun updateNativeVideoBounds(left: Float, top: Float, width: Float, height: Float) {
+        val view = nativePlayerView ?: return
+        val browser = web ?: return
+        if (width <= 0f || height <= 0f) {
+            view.visibility = View.INVISIBLE
+            return
+        }
+        val scale = browser.scale.coerceAtLeast(0.1f)
+        val x = browser.left + (left * scale).toInt()
+        val y = browser.top + (top * scale).toInt()
+        val w = (width * scale).toInt().coerceAtLeast(1)
+        val h = (height * scale).toInt().coerceAtLeast(1)
+        val params = view.layoutParams as? FrameLayout.LayoutParams
+            ?: FrameLayout.LayoutParams(w, h)
+        params.width = w
+        params.height = h
+        params.leftMargin = x
+        params.topMargin = y
+        view.layoutParams = params
+        view.visibility = View.VISIBLE
     }
 
     private fun stopNativeVideo(notifyPage: Boolean, success: Boolean = false) {
