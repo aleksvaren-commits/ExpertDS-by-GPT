@@ -364,7 +364,12 @@ class PlayerActivity : Activity() {
               };
               window.__geckoNativeVideoUpdateBounds = function() {
                 var v = window.__geckoNativeVideoElement;
-                if (!v || !v.isConnected) return;
+                if (!v) return;
+                if (!v.isConnected) {
+                  window.__geckoNativeVideoElement = null;
+                  try { GeckoNativeVideo.stop(); } catch(e) {}
+                  return;
+                }
                 var r = v.getBoundingClientRect();
                 try { GeckoNativeVideo.setBounds(r.left, r.top, r.width, r.height); } catch(e) {}
               };
@@ -438,6 +443,12 @@ class PlayerActivity : Activity() {
         @JavascriptInterface
         fun setBounds(left: Float, top: Float, width: Float, height: Float) {
             runOnUiThread { updateNativeVideoBounds(left, top, width, height) }
+        }
+
+        /** Stop the native overlay when CMS removes the corresponding HTML video node. */
+        @JavascriptInterface
+        fun stop() {
+            runOnUiThread { stopNativeVideo(notifyPage = false) }
         }
     }
 
